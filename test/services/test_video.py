@@ -340,6 +340,34 @@ class TestVideoService(unittest.TestCase):
             clip for clip in ordered_clips if clip.source_file_path == "a.mp4"
         )
         self.assertEqual(first_a_clip, full_clip)
+
+    def test_character_pose_for_text_uses_keyword_rules(self):
+        self.assertEqual(
+            vd._character_pose_for_text("เลข 67 เป็นจำนวนเฉพาะ", index=1, total=4),
+            "point",
+        )
+        self.assertEqual(
+            vd._character_pose_for_text("เรื่องนี้น่าสนใจมาก", index=1, total=4),
+            "surprise",
+        )
+        self.assertEqual(
+            vd._character_pose_for_text("คำนี้หมายถึงการเริ่มต้น", index=1, total=4),
+            "explain",
+        )
+        self.assertEqual(vd._character_pose_for_text("เปิดเรื่อง", index=0, total=4), "happy")
+        self.assertEqual(vd._character_pose_for_text("ปิดท้าย", index=3, total=4), "happy")
+
+    def test_character_position_reserves_space_for_bottom_subtitles(self):
+        normal_x, normal_y = vd._character_position(
+            "bottom_right", 1080, 1920, 240, 360, subtitle_bottom_reserved=False
+        )
+        reserved_x, reserved_y = vd._character_position(
+            "bottom_right", 1080, 1920, 240, 360, subtitle_bottom_reserved=True
+        )
+
+        self.assertEqual(normal_x, reserved_x)
+        self.assertLess(reserved_y, normal_y)
+        self.assertGreaterEqual(reserved_y, 0)
     
     def test_wrap_text(self):
         """test text wrapping function"""

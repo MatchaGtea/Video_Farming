@@ -773,6 +773,48 @@ with middle_panel:
             options=[1, 2, 3, 4, 5],
             index=0,
         )
+
+    with st.container(border=True):
+        st.write(tr("Character Narrator"))
+        saved_character_enabled = config.ui.get("character_enabled", False)
+        params.character_enabled = st.checkbox(
+            tr("Enable Character Narrator"), value=saved_character_enabled
+        )
+        config.ui["character_enabled"] = params.character_enabled
+
+        character_positions = [
+            (tr("Bottom Right"), "bottom_right"),
+            (tr("Bottom Left"), "bottom_left"),
+            (tr("Top Right"), "top_right"),
+            (tr("Top Left"), "top_left"),
+        ]
+        saved_character_position = config.ui.get("character_position", "bottom_right")
+        saved_character_position_index = 0
+        for i, (_, pos_value) in enumerate(character_positions):
+            if pos_value == saved_character_position:
+                saved_character_position_index = i
+                break
+        selected_character_position = st.selectbox(
+            tr("Character Position"),
+            index=saved_character_position_index,
+            options=range(len(character_positions)),
+            format_func=lambda x: character_positions[x][0],
+        )
+        params.character_position = character_positions[selected_character_position][1]
+        config.ui["character_position"] = params.character_position
+
+        params.character_preset = config.ui.get(
+            "character_preset", "video_farming_cute"
+        )
+        params.character_reaction_mode = config.ui.get(
+            "character_reaction_mode", "keyword"
+        )
+        saved_character_size = float(config.ui.get("character_size_ratio", 0.24))
+        params.character_size_ratio = st.slider(
+            tr("Character Size"), 0.10, 0.40, saved_character_size, 0.02
+        )
+        config.ui["character_size_ratio"] = params.character_size_ratio
+
     with st.container(border=True):
         st.write(tr("Audio Settings"))
 

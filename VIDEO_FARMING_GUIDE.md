@@ -143,6 +143,9 @@ For best first results, start with a short specific topic, for example:
   Pexels/Pixabay when you want full control over footage.
 - Output shape: use portrait `1080x1920` for Shorts/Reels/TikTok, or landscape
   `1920x1080` for YouTube-style videos.
+- Character narrator: enable **Character Narrator** in the Web UI to add the
+  built-in cute cartoon Video_Farming host. The first version uses keyword
+  rules to switch poses such as happy, point, explain, and surprise.
 
 ## 9. Keep Your Clone Updated
 

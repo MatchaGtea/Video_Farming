@@ -4,6 +4,7 @@ import io
 import os
 import random
 import gc
+import re
 import shutil
 import subprocess
 from contextlib import redirect_stdout
@@ -67,6 +68,122 @@ audio_bitrate = "192k"
 video_codec = "libx264"
 fps = 30
 _BGM_EXTENSIONS = (".mp3",)
+CHARACTER_POSES = ("neutral", "explain", "point", "surprise", "happy")
+CHARACTER_EXTENSIONS = (".png", ".webp")
+
+
+def _safe_character_preset(value: str | None) -> str:
+    preset = (value or "video_farming_cute").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", preset):
+        logger.warning(f"invalid character preset: {preset}, using default")
+        return "video_farming_cute"
+    return preset
+
+
+def _resolve_character_pose_file(preset: str, pose: str) -> str:
+    pose = pose if pose in CHARACTER_POSES else "neutral"
+    character_dir = os.path.join(utils.resource_dir("characters"), preset)
+    for extension in CHARACTER_EXTENSIONS:
+        candidate = os.path.join(character_dir, f"{pose}{extension}")
+        if os.path.isfile(candidate):
+            return candidate
+
+    if pose != "neutral":
+        return _resolve_character_pose_file(preset, "neutral")
+    return ""
+
+
+def _character_pose_for_text(text: str, index: int = 0, total: int = 1) -> str:
+    value = (text or "").lower()
+    if index == 0 or (total > 1 and index == total - 1):
+        return "happy"
+
+    surprise_keywords = (
+        "น่าสนใจ",
+        "ไม่น่าเชื่อ",
+        "แปลก",
+        "ลับ",
+        "secret",
+        "wow",
+        "surprising",
+        "amazing",
+    )
+    point_keywords = (
+        "เลข",
+        "จำนวน",
+        "ลำดับ",
+        "อันดับ",
+        "รหัส",
+        "ปี",
+        "percent",
+        "%",
+        "number",
+        "rank",
+        "code",
+    )
+    explain_keywords = (
+        "คือ",
+        "หมายถึง",
+        "เพราะ",
+        "ดังนั้น",
+        "ในทาง",
+        "why",
+        "because",
+        "means",
+        "therefore",
+    )
+
+    if any(keyword in value for keyword in surprise_keywords):
+        return "surprise"
+    if re.search(r"\d", value) or any(keyword in value for keyword in point_keywords):
+        return "point"
+    if any(keyword in value for keyword in explain_keywords):
+        return "explain"
+    return "neutral"
+
+
+def _character_position(
+    position_name: str,
+    video_width: int,
+    video_height: int,
+    clip_width: int,
+    clip_height: int,
+    subtitle_bottom_reserved: bool,
+):
+    margin = int(min(video_width, video_height) * 0.035)
+    bottom_margin = margin
+    if subtitle_bottom_reserved:
+        bottom_margin = max(bottom_margin, int(video_height * 0.16))
+
+    positions = {
+        "bottom_right": (
+            video_width - clip_width - margin,
+            video_height - clip_height - bottom_margin,
+        ),
+        "bottom_left": (margin, video_height - clip_height - bottom_margin),
+        "top_right": (video_width - clip_width - margin, margin),
+        "top_left": (margin, margin),
+    }
+    return positions.get(position_name, positions["bottom_right"])
+
+
+def _chunk_script_for_character(text: str, max_chars: int = 52) -> list[str]:
+    text = re.sub(r"\s+", " ", (text or "").strip())
+    if not text:
+        return []
+
+    chunks = []
+    current = ""
+    for token in re.findall(r"\S+", text):
+        candidate = f"{current} {token}".strip()
+        if not current or len(candidate) <= max_chars:
+            current = candidate
+        else:
+            chunks.append(current)
+            current = token
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 def _prioritize_unique_source_clips(
@@ -787,6 +904,92 @@ def generate_video(
             font=font_path,
             font_size=params.font_size,
         )
+
+    def create_character_clip(pose: str, start_time: float, end_time: float):
+        preset = _safe_character_preset(
+            getattr(params, "character_preset", "video_farming_cute")
+        )
+        pose_file = _resolve_character_pose_file(preset, pose)
+        if not pose_file:
+            logger.warning(
+                f"character pose asset not found, preset: {preset}, pose: {pose}"
+            )
+            return None
+
+        duration = max(0, end_time - start_time)
+        if duration <= 0:
+            return None
+
+        size_ratio = float(getattr(params, "character_size_ratio", 0.24) or 0.24)
+        size_ratio = max(0.08, min(size_ratio, 0.45))
+        character_clip = ImageClip(pose_file, transparent=True)
+        target_h = max(1, int(video_height * size_ratio))
+        target_w = max(1, int(character_clip.w * target_h / character_clip.h))
+        character_clip = character_clip.resized(new_size=(target_w, target_h))
+        subtitle_reserved = bool(
+            params.subtitle_enabled and params.subtitle_position == "bottom"
+        )
+        base_x, base_y = _character_position(
+            getattr(params, "character_position", "bottom_right"),
+            video_width,
+            video_height,
+            character_clip.w,
+            character_clip.h,
+            subtitle_reserved,
+        )
+
+        def animated_position(t):
+            bob = int(video_height * 0.006 * np.sin(t * 2.8))
+            return base_x, base_y + bob
+
+        return (
+            character_clip.with_start(start_time)
+            .with_end(end_time)
+            .with_duration(duration)
+            .with_position(animated_position)
+        )
+
+    character_clips = []
+    character_enabled = bool(getattr(params, "character_enabled", False))
+    character_mode = getattr(params, "character_reaction_mode", "keyword")
+    if character_enabled:
+        character_segments = []
+        if subtitle_path and os.path.exists(subtitle_path):
+            sub_for_character = SubtitlesClip(
+                subtitles=subtitle_path, encoding="utf-8", make_textclip=make_textclip
+            )
+            total = len(sub_for_character.subtitles)
+            for index, item in enumerate(sub_for_character.subtitles):
+                start_time, end_time = item[0]
+                phrase = item[1]
+                pose = (
+                    _character_pose_for_text(phrase, index, total)
+                    if character_mode == "keyword"
+                    else CHARACTER_POSES[index % len(CHARACTER_POSES)]
+                )
+                character_segments.append((pose, start_time, end_time))
+        else:
+            chunks = _chunk_script_for_character(getattr(params, "video_script", ""))
+            chunk_count = max(1, len(chunks))
+            segment_duration = video_clip.duration / chunk_count
+            for index in range(chunk_count):
+                start_time = index * segment_duration
+                end_time = (
+                    video_clip.duration
+                    if index == chunk_count - 1
+                    else (index + 1) * segment_duration
+                )
+                phrase = chunks[index] if index < len(chunks) else ""
+                pose = _character_pose_for_text(phrase, index, chunk_count)
+                character_segments.append((pose, start_time, end_time))
+
+        for pose, start_time, end_time in character_segments:
+            clip = create_character_clip(pose, start_time, end_time)
+            if clip is not None:
+                character_clips.append(clip)
+
+    if character_clips:
+        video_clip = CompositeVideoClip([video_clip, *character_clips])
 
     if subtitle_path and os.path.exists(subtitle_path):
         sub = SubtitlesClip(
