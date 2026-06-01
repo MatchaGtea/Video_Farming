@@ -1,6 +1,7 @@
 import json
 import os.path
 import re
+import unicodedata
 from timeit import default_timer as timer
 
 try:
@@ -16,6 +17,146 @@ model_size = config.whisper.get("model_size", "large-v3")
 device = config.whisper.get("device", "cpu")
 compute_type = config.whisper.get("compute_type", "int8")
 model = None
+
+MAX_SUBTITLE_CUE_CHARS = 42
+MAX_SUBTITLE_CUE_OVERFLOW_CHARS = 18
+THAI_LEADING_VOWELS = "เแโใไ"
+
+
+def _srt_timestamp_to_seconds(timestamp: str) -> float:
+    match = re.fullmatch(r"(\d+):(\d+):(\d+),(\d+)", timestamp.strip())
+    if not match:
+        raise ValueError(f"invalid srt timestamp: {timestamp}")
+
+    hours, minutes, seconds, milliseconds = match.groups()
+    return (
+        int(hours) * 3600
+        + int(minutes) * 60
+        + int(seconds)
+        + int(milliseconds) / 1000
+    )
+
+
+def _split_long_token(
+    token: str,
+    max_chars: int,
+    overflow_chars: int = MAX_SUBTITLE_CUE_OVERFLOW_CHARS,
+) -> list[str]:
+    if len(token) <= max_chars + overflow_chars:
+        return [token]
+
+    chunks = []
+    current = ""
+    for char in token:
+        remaining_chars = len(token) - sum(len(chunk) for chunk in chunks) - len(current)
+        is_mark = unicodedata.category(char).startswith("M")
+        should_split = (
+            len(current) >= max_chars
+            and remaining_chars > overflow_chars
+            and not is_mark
+            and not unicodedata.category(current[-1]).startswith("M")
+            and current[-1] not in THAI_LEADING_VOWELS
+        )
+        if current and should_split:
+            chunks.append(current)
+            current = char
+        else:
+            current += char
+
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def split_long_subtitle_text(
+    text: str,
+    max_chars: int = MAX_SUBTITLE_CUE_CHARS,
+    overflow_chars: int = MAX_SUBTITLE_CUE_OVERFLOW_CHARS,
+) -> list[str]:
+    text = re.sub(r"\s+", " ", (text or "").strip())
+    if not text:
+        return []
+    if len(text) <= max_chars:
+        return [text]
+
+    chunks = []
+    current = ""
+    for token in re.findall(r"\S+", text):
+        if len(token) > max_chars:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.extend(_split_long_token(token, max_chars, overflow_chars))
+            continue
+
+        candidate = f"{current} {token}".strip()
+        if not current or len(candidate) <= max_chars:
+            current = candidate
+        else:
+            chunks.append(current)
+            current = token
+
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def split_long_cues(
+    subtitle_file: str, max_chars: int = MAX_SUBTITLE_CUE_CHARS
+) -> bool:
+    subtitle_items = file_to_subtitles(subtitle_file)
+    if not subtitle_items:
+        return False
+
+    rewritten_items = []
+    changed = False
+
+    for _, time_range, text in subtitle_items:
+        try:
+            start_text, end_text = [part.strip() for part in time_range.split("-->")]
+            start_time = _srt_timestamp_to_seconds(start_text)
+            end_time = _srt_timestamp_to_seconds(end_text)
+        except Exception as exc:
+            logger.warning(f"skip long subtitle split for invalid cue: {exc}")
+            rewritten_items.append((time_range, text))
+            continue
+
+        chunks = split_long_subtitle_text(text, max_chars=max_chars)
+        duration = max(0, end_time - start_time)
+        if len(chunks) <= 1 or duration <= 0:
+            rewritten_items.append((time_range, text))
+            continue
+
+        changed = True
+        weights = [max(1, len(re.sub(r"\s+", "", chunk))) for chunk in chunks]
+        total_weight = sum(weights)
+        current_start = start_time
+        elapsed_weight = 0
+
+        for index, chunk in enumerate(chunks):
+            elapsed_weight += weights[index]
+            if index == len(chunks) - 1:
+                current_end = end_time
+            else:
+                current_end = start_time + duration * elapsed_weight / total_weight
+            rewritten_items.append((current_start, current_end, chunk))
+            current_start = current_end
+
+    if not changed:
+        return False
+
+    with open(subtitle_file, "w", encoding="utf-8") as fd:
+        for index, item in enumerate(rewritten_items, start=1):
+            if isinstance(item[0], str):
+                fd.write(f"{index}\n{item[0]}\n{item[1]}\n\n")
+            else:
+                fd.write(utils.text_to_srt(index, item[2], item[0], item[1]).strip())
+                fd.write("\n\n")
+
+    logger.info(
+        f"split long subtitle cues, output file: {subtitle_file}, max chars: {max_chars}"
+    )
+    return True
 
 
 def create(audio_file, subtitle_file: str = ""):

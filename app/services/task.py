@@ -160,6 +160,8 @@ def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
         logger.warning(f"subtitle file is invalid: {subtitle_path}")
         return ""
 
+    subtitle.split_long_cues(subtitle_path)
+
     return subtitle_path
 
 

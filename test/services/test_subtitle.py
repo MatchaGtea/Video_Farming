@@ -43,6 +43,28 @@ class TestSubtitleService(unittest.TestCase):
         self.assertNotIn("---", corrected_srt)
         self.assertNotIn("00:00:00,000 --> 00:00:00,000", corrected_srt)
 
+    def test_split_long_cues_breaks_unpunctuated_thai_text(self):
+        original_srt = (
+            "1\n"
+            "00:00:00,000 --> 00:00:37,291\n"
+            "เลข 67 เป็นจำนวนเฉพาะลำดับที่ 19 และเป็นจำนวนเฉพาะโชคดีที่มีความน่าสนใจในเชิงคณิตศาสตร์ "
+            "ในทางเคมีเลขนี้คือเลขอะตอมของธาตุโฮลเมียมซึ่งเป็นธาตุที่มีสมบัติทางแม่เหล็กแรงสูง\n\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            subtitle_file = Path(tmp_dir) / "subtitle.srt"
+            subtitle_file.write_text(original_srt, encoding="utf-8")
+
+            changed = subtitle.split_long_cues(str(subtitle_file), max_chars=42)
+            split_items = subtitle.file_to_subtitles(str(subtitle_file))
+
+        self.assertTrue(changed)
+        self.assertGreater(len(split_items), 1)
+        self.assertTrue(all(len(item[2]) <= 60 for item in split_items))
+        self.assertFalse(any(item[2] == "ตร" for item in split_items))
+        self.assertEqual(split_items[0][1].split(" --> ")[0], "00:00:00,000")
+        self.assertEqual(split_items[-1][1].split(" --> ")[1], "00:00:37,291")
+
 
 if __name__ == "__main__":
     unittest.main()
